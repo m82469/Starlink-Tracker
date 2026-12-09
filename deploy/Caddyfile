@@ -1,0 +1,37 @@
+# Веб-сервер Orbital Live внутри контейнера orbital. Отдаёт только собранную статику (site/).
+# HTTPS и сертификаты делает общий Caddy сервера (gruzchiki-caddy).
+{
+	admin off
+	auto_https off
+}
+
+:80 {
+	root * /srv
+	# сжимаем и 3D-модель (model/gltf-binary): 26 МБ → ~6 МБ
+	encode {
+		zstd
+		gzip
+		match {
+			header Content-Type text/*
+			header Content-Type application/*
+			header Content-Type model/*
+			header Content-Type image/svg+xml
+		}
+	}
+
+	# файлы с хэшем в имени — навсегда; данные и модель — сутки; HTML — всегда свежий
+	header /static/* Cache-Control "public, max-age=31536000, immutable"
+	header /models/* Cache-Control "public, max-age=2592000"
+	header /data/* Cache-Control "public, max-age=21600"
+	@html path / /index.html
+	header @html Cache-Control "no-cache"
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		Permissions-Policy "camera=(), microphone=(), geolocation=(self)"
+	}
+
+	try_files {path} /index.html
+	file_server
+}

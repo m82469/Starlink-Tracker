@@ -1,0 +1,30 @@
+# Orbital Live (orbital.anyx.win) — свой контейнер, независимый от остальных сайтов сервера.
+# Наружу порты не открыты: общий Caddy (gruzchiki-caddy) даёт HTTPS и ходит сюда по сети gryz_default
+# по имени orbital:80. Запуск на сервере: cd /opt/orbital && ./deploy.sh
+name: orbital
+
+services:
+  # Имя сервиса НЕ «web»: в общей сети имя сервиса — DNS-имя, «web» занят лендингом.
+  orbital:
+    image: caddy:2-alpine          # тот же образ, что у общего Caddy — место на диске не тратится
+    container_name: orbital
+    restart: always
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./site:/srv:ro             # новая сборка видна сразу, без перезапуска
+    networks: [edge]
+    mem_limit: 64m
+    cpus: 0.25
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }
+
+networks:
+  edge:
+    external: true
+    name: gryz_default
