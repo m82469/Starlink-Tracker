@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { gmst, sunEci, moonEci, eciToThree, latLonToLocal } from '../sat/astro';
 import Tiles from './Tiles';
 import { GROUP_COLORS } from '../sat/groups';
+import { buildModel, modelKind, modelScale, modelSpan, trackSun } from './SatModels';
 import {
   earthVertex,
   earthFragment,
@@ -392,7 +393,31 @@ function MilkyWay() {
 
 // Настоящая 3D-модель спутника — грузится только когда «подлетаем» (файл тяжёлый).
 const MODEL_SIZE = 0.0042; // в радиусах Земли: модель сильно увеличена, иначе её не разглядеть
-function SatelliteModel({ frameRef, index, simNow }) {
+
+// Ориентация как у настоящих аппаратов: z — на Землю, y — поперёк плоскости орбиты.
+function useAttitude(holder, frameRef, index, simNow, onFrame) {
+  const tmp = useMemo(
+    () => ({ v: new THREE.Vector3(), vel: new THREE.Vector3(), x: new THREE.Vector3(), y: new THREE.Vector3(), z: new THREE.Vector3(), m4: new THREE.Matrix4(), q: new THREE.Quaternion() }),
+    []
+  );
+  useFrame(() => {
+    const f = frameRef.current;
+    if (!f || !holder.current) return;
+    const { v, vel, x, y, z, m4 } = tmp;
+    satPosition(f, index, simNow, v);
+    const k = index * 3;
+    vel.set(f.vel[k], f.vel[k + 1], f.vel[k + 2]);
+    z.copy(v).negate().normalize();
+    y.copy(v).cross(vel).normalize();
+    x.copy(y).cross(z).normalize();
+    m4.makeBasis(x, y, z);
+    holder.current.quaternion.setFromRotationMatrix(m4);
+    holder.current.position.copy(v);
+    if (onFrame) onFrame(tmp.q.copy(holder.current.quaternion).invert());
+  });
+}
+
+function GltfSatellite({ frameRef, index, simNow }) {
   const { scene } = useGLTF(MODEL);
   const holder = useRef();
   const model = useMemo(() => {
@@ -421,27 +446,7 @@ function SatelliteModel({ frameRef, index, simNow }) {
     });
     return wrap;
   }, [scene]);
-
-  const v = useMemo(() => new THREE.Vector3(), []);
-  const vel = useMemo(() => new THREE.Vector3(), []);
-  const x = useMemo(() => new THREE.Vector3(), []);
-  const y = useMemo(() => new THREE.Vector3(), []);
-  const z = useMemo(() => new THREE.Vector3(), []);
-  const m4 = useMemo(() => new THREE.Matrix4(), []);
-  useFrame(() => {
-    const f = frameRef.current;
-    if (!f || !holder.current) return;
-    satPosition(f, index, simNow, v);
-    const k = index * 3;
-    vel.set(f.vel[k], f.vel[k + 1], f.vel[k + 2]);
-    // ориентация: корпус смотрит на Землю, панель — поперёк плоскости орбиты
-    z.copy(v).negate().normalize();
-    y.copy(v).cross(vel).normalize();
-    x.copy(y).cross(z).normalize();
-    m4.makeBasis(x, y, z);
-    holder.current.quaternion.setFromRotationMatrix(m4);
-    holder.current.position.copy(v);
-  });
+  useAttitude(holder, frameRef, index, simNow);
   return (
     <group ref={holder}>
       <primitive object={model} />
@@ -449,10 +454,42 @@ function SatelliteModel({ frameRef, index, simNow }) {
   );
 }
 
+// Остальные типы — процедурные модели: свой силуэт, панели поворачиваются к Солнцу.
+function ProceduralSatellite({ frameRef, index, simNow, kind, sunRef }) {
+  const holder = useRef();
+  const built = useMemo(() => {
+    const { group, arrays } = buildModel(kind);
+    const wrap = new THREE.Group();
+    wrap.add(group);
+    wrap.scale.setScalar((MODEL_SIZE * modelScale(kind)) / modelSpan(kind));
+    return { wrap, arrays };
+  }, [kind]);
+  const sunLocal = useMemo(() => new THREE.Vector3(), []);
+  useAttitude(holder, frameRef, index, simNow, (qInv) => {
+    sunLocal.copy(sunRef.current).applyQuaternion(qInv);
+    trackSun(built.arrays, sunLocal);
+  });
+  return (
+    <group ref={holder}>
+      <primitive object={built.wrap} />
+    </group>
+  );
+}
+
+function SatelliteModel({ c, sunRef }) {
+  const i = c.selected;
+  const kind = modelKind(c.meta?.names?.[i], c.meta?.norads?.[i], c.meta?.groups?.[i]);
+  if (kind === 'starlink') return <GltfSatellite frameRef={c.frameRef} index={i} simNow={c.simNow} />;
+  return <ProceduralSatellite frameRef={c.frameRef} index={i} simNow={c.simNow} kind={kind} sunRef={sunRef} />;
+}
+
 // Камера «подлетает» к выбранному спутнику и летит вместе с ним.
 const FOLLOW_DIST = 0.014;
 function Follow({ c, controlsRef, active }) {
   const { camera } = useThree();
+  const sel = c.selected;
+  const followDist =
+    FOLLOW_DIST * modelScale(modelKind(c.meta?.names?.[sel], c.meta?.norads?.[sel], c.meta?.groups?.[sel]));
   const anim = useRef(null);
   const v = useMemo(() => new THREE.Vector3(), []);
   const tmp = useMemo(() => new THREE.Vector3(), []);
@@ -466,13 +503,13 @@ function Follow({ c, controlsRef, active }) {
       fromCam: camera.position.clone(),
       active,
     };
-    ctl.minDistance = active ? 0.0025 : 1.0004;
+    ctl.minDistance = active ? 0.0008 : 1.0004;
     ctl.maxDistance = active ? 0.6 : 14;
     if (active) {
       camera.near = 0.0004;
       camera.updateProjectionMatrix();
     }
-  }, [active, camera, controlsRef]);
+  }, [active, camera, controlsRef, sel]);
 
   useFrame(() => {
     const ctl = controlsRef.current;
@@ -492,11 +529,12 @@ function Follow({ c, controlsRef, active }) {
         const fwd = new THREE.Vector3(f.vel[k3], f.vel[k3 + 1], f.vel[k3 + 2]).normalize();
         const up = v.clone().normalize();
         const side = new THREE.Vector3().crossVectors(fwd, up).normalize();
-        const dirEnd = fwd.clone().negate().addScaledVector(up, 0.22).addScaledVector(side, 0.45).normalize();
+        // панели лежат в плоскостях вдоль оси поперёк орбиты — смотрим сверху-сзади, а не сбоку, иначе видно только ребро
+        const dirEnd = fwd.clone().negate().addScaledVector(up, 0.5).addScaledVector(side, 0.22).normalize();
         const dirStart = a.fromCam.clone().sub(a.fromTarget).normalize();
         const dir = dirStart.lerp(dirEnd, e).normalize();
         const distStart = a.fromCam.distanceTo(a.fromTarget);
-        const dist = THREE.MathUtils.lerp(distStart, FOLLOW_DIST, e);
+        const dist = THREE.MathUtils.lerp(distStart, followDist, e);
         camera.position.copy(target).addScaledVector(dir, dist);
         ctl.target.copy(target);
       } else {
@@ -543,7 +581,7 @@ function Scene({ c, controlsRef, autoRotate, follow, layer, onTileStatus }) {
       {c.selected >= 0 && !follow && <SelectedMarker frameRef={c.frameRef} index={c.selected} simNow={c.simNow} />}
       {c.selected >= 0 && follow && (
         <Suspense fallback={null}>
-          <SatelliteModel frameRef={c.frameRef} index={c.selected} simNow={c.simNow} />
+          <SatelliteModel c={c} sunRef={sunRef} />
         </Suspense>
       )}
       {c.orbit && !follow && <OrbitPath path={c.orbit} />}

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Globe from './scene/Globe';
+import { modelKind, modelSpan } from './scene/SatModels';
 import SkyPlot from './ui/SkyPlot';
 import CitySearch from './ui/CitySearch';
 import { useConstellation } from './sat/useConstellation';
@@ -406,7 +407,15 @@ function Hero({ c, simTime, globeRef, follow, setFollow, layer, setLayer, onTile
             <span className="hint__tip">{t('hero.tip')}</span>
           </div>
         )}
-        {follow && <div className="hint">{t('hero.followNote')}</div>}
+        {follow && c.selected >= 0 && (
+          <div className="hint">
+            {(() => {
+              const i = c.selected;
+              const kind = modelKind(c.meta?.names?.[i], c.meta?.norads?.[i], c.meta?.groups?.[i]);
+              return t('hero.followNote', { m: t(`model.${kind}`), s: modelSpan(kind) });
+            })()}
+          </div>
+        )}
       </aside>
 
       <div className="timebar">
