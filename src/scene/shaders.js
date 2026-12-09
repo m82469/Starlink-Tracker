@@ -120,6 +120,9 @@ export const atmosphereFragment = /* glsl */ `
 
 export const satVertex = /* glsl */ `
   attribute vec3 aVel;
+  attribute float aGroup;
+  uniform vec3 uColors[8];
+  uniform float uMask[8];
   uniform float uDt;
   uniform float uSize;
   uniform float uPR;
@@ -128,10 +131,18 @@ export const satVertex = /* glsl */ `
   varying float vLit;
   varying float vValid;
   varying float vGlint;
+  varying vec3 vColor;
+  varying float vBoost;
+  varying float vPx;
   void main() {
     vec3 p = position + aVel * uDt;
     float r = length(p);
-    vValid = step(0.5, r);
+    int g = int(aGroup + 0.5);
+    float on = 0.0;
+    for (int k = 0; k < 8; k++) {
+      if (k == g) { on = uMask[k]; vColor = uColors[k]; }
+    }
+    vValid = step(0.5, r) * on;
     float d = dot(p, uSun);
     vec3 perp = p - d * uSun;
     float lp = length(perp);
@@ -143,8 +154,15 @@ export const satVertex = /* glsl */ `
     vGlint = vLit * pow(max(0.0, sin(uTime * (0.35 + ph * 0.5) + ph * 6.2831)), 40.0);
     vec4 mv = modelViewMatrix * vec4(p, 1.0);
     gl_Position = projectionMatrix * mv;
-    float s = uSize * uPR * (3.2 / -mv.z) * mix(0.75, 1.0, vLit) * (1.0 + vGlint * 1.8);
-    gl_PointSize = vValid * clamp(s, 1.6 * uPR, 12.0 * uPR);
+    // станции крупнее; далёкие спутники (GEO) — у самой камеры гасим, чтобы не мельтешили
+    float big = g == 5 ? 2.4 : 1.0;
+    vValid *= smoothstep(0.15, 0.6, -mv.z);
+    float s = uSize * big * uPR * (3.2 / -mv.z) * mix(0.75, 1.0, vLit) * (1.0 + vGlint * 1.8);
+    // не-Starlink заметнее: их мало, и дальние орбиты иначе теряются среди звёзд
+    float floorPx = g == 0 ? 1.6 : 2.8;
+    vBoost = g == 0 ? 1.0 : 1.45;
+    gl_PointSize = vValid * clamp(s, floorPx * uPR * big, 12.0 * uPR * big);
+    vPx = gl_PointSize / uPR;
   }
 `;
 
@@ -152,19 +170,23 @@ export const satFragment = /* glsl */ `
   varying float vLit;
   varying float vValid;
   varying float vGlint;
+  varying vec3 vColor;
+  varying float vBoost;
+  varying float vPx;
   void main() {
-    if (vValid < 0.5) discard;
+    if (vValid < 0.05) discard;
     vec2 c = gl_PointCoord - 0.5;
     float r = length(c) * 2.0;
     if (r > 1.0) discard;
-    float core = exp(-r * r * 14.0);
+    // маленькие точки — почти ровный диск, иначе от них остаётся бледный пиксель
+    float core = exp(-r * r * mix(2.5, 14.0, smoothstep(3.0, 9.0, vPx)));
     float halo = exp(-r * r * 5.0) * 0.18;
     // лучи-крест для вспышки
     float rays = (exp(-abs(c.x) * 60.0) + exp(-abs(c.y) * 60.0)) * (1.0 - r) * vGlint;
-    vec3 lit = vec3(0.8, 0.9, 1.0);
-    vec3 dark = vec3(0.2, 0.28, 0.55);
+    vec3 lit = vColor;
+    vec3 dark = vColor * vec3(0.25, 0.3, 0.6);
     vec3 col = mix(dark, lit, vLit);
-    float a = (core + halo * vLit) * mix(0.35, 0.85, vLit) + rays * 0.9 + core * vGlint * 1.5;
+    float a = ((core + halo * vLit) * mix(0.35, 0.85, vLit) + rays * 0.9 + core * vGlint * 1.5) * vValid * vBoost;
     gl_FragColor = vec4(col * a, min(a, 1.0));
     #include <colorspace_fragment>
   }

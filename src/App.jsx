@@ -3,6 +3,7 @@ import Globe from './scene/Globe';
 import SkyPlot from './ui/SkyPlot';
 import CitySearch from './ui/CitySearch';
 import { useConstellation } from './sat/useConstellation';
+import { GROUPS, GROUP_COLORS } from './sat/groups';
 import { useLiveData } from './live/useLiveData';
 import { I18nProvider, LANGS, useI18n } from './i18n';
 import {
@@ -74,6 +75,17 @@ function useReveal() {
     return () => io.disconnect();
   });
 }
+
+// Ссылки вида ?sat=25544&lat=..&lon=..&place=.. — можно поделиться спутником или городом
+function setParams(obj) {
+  const u = new URL(window.location.href);
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === null || v === undefined || v === '') u.searchParams.delete(k);
+    else u.searchParams.set(k, v);
+  }
+  window.history.replaceState(null, '', u.toString());
+}
+const getParam = (k) => new URLSearchParams(window.location.search).get(k);
 
 const utc = (ms) => new Date(ms).toISOString().slice(11, 19);
 const nowMs = () => Date.now();
@@ -157,17 +169,26 @@ function Nav({ simTime, live }) {
 }
 
 /* ---------------- Поиск ---------------- */
-function Search({ names, onPick }) {
+function Search({ meta, onPick }) {
   const { t } = useI18n();
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false);
+  const names = meta?.names;
   const results = useMemo(() => {
     const s = q.trim().toUpperCase();
     if (!s || !names) return [];
-    const out = [];
-    for (let i = 0; i < names.length && out.length < 8; i++) if (names[i].toUpperCase().includes(s)) out.push(i);
-    return out;
-  }, [q, names]);
+    // порядок: точный NORAD → начало имени → вхождение
+    const exact = [];
+    const starts = [];
+    const inc = [];
+    for (let i = 0; i < names.length; i++) {
+      const n = names[i].toUpperCase();
+      if (meta.norads?.[i] === s) exact.push(i);
+      else if (n.startsWith(s)) starts.length < 8 && starts.push(i);
+      else if (inc.length < 8 && n.includes(s)) inc.push(i);
+    }
+    return [...exact, ...starts, ...inc].slice(0, 8);
+  }, [q, names, meta]);
   return (
     <div className="search">
       <input
@@ -193,7 +214,8 @@ function Search({ names, onPick }) {
                   setOpen(false);
                 }}
               >
-                <IconSatellite size={14} /> {names[i]}
+                <i className="gdot" style={{ '--c': GROUP_COLORS[meta.groups?.[i] ?? 7] }} /> {names[i]}
+                <small className="mono">{meta.norads?.[i]}</small>
               </button>
             </li>
           ))}
@@ -206,22 +228,41 @@ function Search({ names, onPick }) {
 /* ---------------- Карточка спутника ---------------- */
 function SatCard({ info, onClose, follow, onFollow }) {
   const { t, fmt } = useI18n();
+  const [copied, setCopied] = useState(false);
   if (!info) return null;
+  const share = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch (e) {
+      /* нет доступа к буферу */
+    }
+  };
+  const g = info.group ?? 7;
   return (
     <div className="satcard" role="dialog" aria-label={info.name}>
       <div className="satcard__head">
         <div>
-          <div className="eyebrow">NORAD {info.norad}</div>
+          <div className="eyebrow">
+            <i className="gdot" style={{ '--c': GROUP_COLORS[g] }} /> {t(`g.${GROUPS[g]}`).split(':')[0]} · NORAD {info.norad}
+          </div>
           <div className="satcard__name">{info.name}</div>
         </div>
         <button className="icon-btn" onClick={onClose} aria-label={t('card.close')}>
           <IconClose size={16} />
         </button>
       </div>
-      <div className={`pill ${info.sunlit ? 'pill--lit' : 'pill--dark'}`}>
-        {info.sunlit ? <IconSun size={13} /> : <IconShadow size={13} />}
-        {info.sunlit ? t('card.lit') : t('card.dark')}
+      <div className="satcard__pills">
+        <div className={`pill ${info.sunlit ? 'pill--lit' : 'pill--dark'}`}>
+          {info.sunlit ? <IconSun size={13} /> : <IconShadow size={13} />}
+          {info.sunlit ? t('card.lit') : t('card.dark')}
+        </div>
+        <button className="pill pill--btn" onClick={share}>
+          <IconExternal size={12} /> {copied ? t('card.copied') : t('card.share')}
+        </button>
       </div>
+      {g === 6 && <div className="satcard__note">{t('card.orbitGeo')}</div>}
       <dl className="telemetry">
         <div>
           <dt>{t('card.altitude')}</dt>
@@ -263,6 +304,57 @@ function SatCard({ info, onClose, follow, onFollow }) {
   );
 }
 
+/* ---------------- Фильтр созвездий ---------------- */
+function GroupFilter({ c }) {
+  const { t, fmt } = useI18n();
+  const counts = c.meta?.stats?.groups;
+  if (!counts) return null;
+  const all = c.mask.every(Boolean);
+  const toggle = (i, e) => {
+    // Shift/Alt-клик или клик при «все включены» — показываем только эту группу
+    if (e.shiftKey || e.altKey) return c.setMask(GROUPS.map((_, k) => k === i));
+    c.setMask(c.mask.map((m, k) => (k === i ? !m : m)));
+  };
+  const iss = () => {
+    const i = c.meta.norads.indexOf('25544');
+    if (i < 0) return;
+    if (!c.mask[5]) c.setMask(c.mask.map((m, k) => (k === 5 ? true : m)));
+    c.setSelected(i);
+  };
+  return (
+    <div className="groups">
+      <div className="groups__head">
+        <span className="eyebrow">{t('g.title')}</span>
+        {!all && (
+          <button className="link groups__all" onClick={() => c.setMask(GROUPS.map(() => true))}>
+            {t('g.all')}
+          </button>
+        )}
+      </div>
+      {GROUPS.map((g, i) =>
+        counts[i] ? (
+          <button
+            key={g}
+            className={`grow ${c.mask[i] ? '' : 'grow--off'}`}
+            onClick={(e) => toggle(i, e)}
+            aria-pressed={c.mask[i]}
+            title={t('g.note')}
+          >
+            <i className="gdot" style={{ '--c': GROUP_COLORS[i] }} />
+            <span className="grow__name">{t(`g.${g}`)}</span>
+            <span className="mono">{fmt(counts[i])}</span>
+          </button>
+        ) : null
+      )}
+      {c.meta.norads?.includes('25544') && (
+        <button className="btn btn--ghost btn--sm btn--block groups__iss" onClick={iss}>
+          <IconSatellite size={15} /> {t('g.issBtn')}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /* ---------------- Hero / трекер ---------------- */
 function Hero({ c, simTime, globeRef, follow, setFollow, layer, setLayer, onTileStatus }) {
   const { t, fmt, locale } = useI18n();
@@ -296,7 +388,7 @@ function Hero({ c, simTime, globeRef, follow, setFollow, layer, setLayer, onTile
       </div>
 
       <aside className="hero__panel">
-        <Search names={c.meta?.names} onPick={c.setSelected} />
+        <Search meta={c.meta} onPick={c.setSelected} />
         <SatCard
           info={c.selected >= 0 ? c.selectedInfo : null}
           onClose={() => {
@@ -306,6 +398,7 @@ function Hero({ c, simTime, globeRef, follow, setFollow, layer, setLayer, onTile
           follow={follow}
           onFollow={() => setFollow(!follow)}
         />
+        {c.selected < 0 && <GroupFilter c={c} />}
         {c.selected < 0 && (
           <div className="hint">
             <span className="legend legend--lit" /> {t('hero.lit')}
@@ -366,7 +459,7 @@ function Hero({ c, simTime, globeRef, follow, setFollow, layer, setLayer, onTile
 function Ticker({ stats }) {
   const { t, fmt } = useI18n();
   const items = [
-    t('ticker.count', { n: fmt(stats?.count) }),
+    t('ticker.count', { n: fmt(stats?.total) }),
     t('ticker.alt', { n: fmt(stats?.avgAlt) }),
     t('ticker.speed'),
     t('ticker.orbit'),
@@ -396,17 +489,27 @@ function SkySection({ c, globeRef, setFollow }) {
   const { t, fmt, lang } = useI18n();
   const [place, setPlace] = useState(null); // id города или 'me'
   const [geoErr, setGeoErr] = useState('');
+  const [customName, setCustomName] = useState('');
   const { setObserver, observer, simNow } = c;
   const compass = t('compass').split(',');
 
   useEffect(() => {
     if (observer) return;
+    const lat = parseFloat(getParam('lat'));
+    const lon = parseFloat(getParam('lon'));
+    if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+      setPlace('custom');
+      setCustomName(getParam('place') || `${lat.toFixed(2)}°, ${lon.toFixed(2)}°`);
+      setObserver({ lat, lon });
+      return;
+    }
     const city = CITIES.find((x) => x.id === CITY_BY_LANG[lang]) || CITIES[0];
     setPlace(city.id);
     setObserver({ lat: city.lat, lon: city.lon });
   }, [observer, setObserver, lang]);
 
   const choose = (city) => {
+    setParams({ lat: city.lat, lon: city.lon, place: city.name[lang] });
     setPlace(city.id);
     setGeoErr('');
     setObserver({ lat: city.lat, lon: city.lon });
@@ -420,6 +523,7 @@ function SkySection({ c, globeRef, setFollow }) {
     }
     navigator.geolocation.getCurrentPosition(
       (p) => {
+        setParams({ lat: null, lon: null, place: null }); // свою геопозицию в ссылку не пишем
         setPlace('me');
         setGeoErr('');
         setObserver({ lat: p.coords.latitude, lon: p.coords.longitude, h: p.coords.altitude || 0 });
@@ -436,8 +540,8 @@ function SkySection({ c, globeRef, setFollow }) {
     setFollow(false);
     document.getElementById('top')?.scrollIntoView({ behavior: 'smooth' });
   };
-  const [customName, setCustomName] = useState('');
   const pickCity = (r) => {
+    setParams({ lat: r.lat.toFixed(4), lon: r.lon.toFixed(4), place: r.name });
     setPlace('custom');
     setCustomName(r.name);
     setGeoErr('');
@@ -506,7 +610,7 @@ function SkySection({ c, globeRef, setFollow }) {
             {top.map((s) => (
               <button key={s.i} className={`passrow ${s.eye ? 'passrow--eye' : ''}`} onClick={() => pick(s.i)}>
                 <span className="passrow__name">
-                  <i className={s.lit ? 'dot dot--lit' : 'dot'} />
+                  <i className={s.lit ? 'dot dot--lit' : 'dot'} style={{ '--c': GROUP_COLORS[s.group ?? 7] }} />
                   {s.name}
                 </span>
                 <span className="mono">{fmt(s.el, 0)}°</span>
@@ -566,18 +670,47 @@ function StatsSection({ stats, meta }) {
         <p className="lead">{t('stats.lead')}</p>
       </div>
 
+      <div className="card groupsbar reveal">
+        <h3>{t('stats.groups')}</h3>
+        <p className="muted">{t('stats.groupsNote')}</p>
+        <div className="gbar" role="img" aria-label={t('stats.groups')}>
+          {GROUPS.map((g, i) =>
+            stats.groups?.[i] ? (
+              <span
+                key={g}
+                style={{ '--c': GROUP_COLORS[i], flexGrow: stats.groups[i] }}
+                title={`${t(`g.${g}`)}: ${fmt(stats.groups[i])}`}
+              />
+            ) : null
+          )}
+        </div>
+        <div className="glegend">
+          {GROUPS.map((g, i) =>
+            stats.groups?.[i] ? (
+              <div key={g}>
+                <i className="gdot" style={{ '--c': GROUP_COLORS[i] }} />
+                <span>{t(`g.${g}`)}</span>
+                <span className="mono">{fmt(stats.groups[i])}</span>
+                <span className="mono glegend__pct">{(stats.groups[i] / stats.total) * 100 < 0.1 ? '<0.1' : fmt((stats.groups[i] / stats.total) * 100, 1)}%</span>
+              </div>
+            ) : null
+          )}
+        </div>
+        <p className="muted">{t('stats.starlinkNote')}</p>
+      </div>
+
       <div className="bigstats reveal">
         <div>
+          <div className="big mono">{fmt(stats.total || 0)}</div>
+          <div className="kpi__l">{t('stats.total')}</div>
+        </div>
+        <div>
           <div className="big mono">{fmt(Math.round(count))}</div>
-          <div className="kpi__l">{t('stats.count')}</div>
+          <div className="kpi__l">Starlink</div>
         </div>
         <div>
           <div className="big mono">{fmt(stats.avgAlt)}</div>
           <div className="kpi__l">{t('stats.alt')}</div>
-        </div>
-        <div>
-          <div className="big mono">{fmt(7.6, 1)}</div>
-          <div className="kpi__l">{t('stats.speed')}</div>
         </div>
         <div>
           <div className="big mono">{lastYear ? lastYear - 2019 + 1 : '—'}</div>
@@ -619,7 +752,7 @@ function StatsSection({ stats, meta }) {
         <div className="source mono">
           {t('stats.source')}:{' '}
           <a href={meta.link} target="_blank" rel="noreferrer" className="link">
-            {meta.source === 'snapshot' ? `CelesTrak SupGP (${t('src.fallback')})` : meta.source} <IconExternal size={12} />
+            {meta.source === 'snapshot' ? `CelesTrak (${t('src.fallback')})` : meta.source} <IconExternal size={12} />
           </a>
           {stats.newestEpoch
             ? ` · ${t('stats.epoch')}: ${new Date(stats.newestEpoch).toLocaleString(locale, { timeZone: 'UTC' })} UTC`
@@ -776,7 +909,7 @@ function LiveSection({ c, liveData, tiles, setLayer, onTileStatus }) {
         <h3>{t('live.sources')}</h3>
         <SourceRow
           label={t('src.tle')}
-          name={c.meta?.source === 'snapshot' ? 'CelesTrak SupGP' : c.meta?.source || 'CelesTrak'}
+          name={c.meta?.source === 'snapshot' ? 'CelesTrak GP + SupGP' : c.meta?.source || 'CelesTrak'}
           href={c.meta?.link || 'https://celestrak.org/'}
           state={tleState === 'fallback' ? 'warn' : tleState}
           extra={tleState === 'fallback' ? t('src.fallback') : undefined}
@@ -876,6 +1009,21 @@ function Page() {
   useEffect(() => {
     if (c.selected < 0) setFollow(false);
   }, [c.selected]);
+
+  // ?sat=NORAD: при загрузке выбираем спутник, при выборе — обновляем ссылку
+  const urlSatDone = useRef(false);
+  const { meta, selected, setSelected } = c;
+  useEffect(() => {
+    if (!meta?.norads) return;
+    if (!urlSatDone.current) {
+      urlSatDone.current = true;
+      const want = getParam('sat');
+      const i = want ? meta.norads.indexOf(want) : -1;
+      if (i >= 0) setSelected(i);
+      return;
+    }
+    setParams({ sat: selected >= 0 ? meta.norads[selected] : null });
+  }, [meta, selected, setSelected]);
   useReveal();
 
   return (

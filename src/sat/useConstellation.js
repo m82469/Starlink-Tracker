@@ -1,28 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { GROUPS } from './groups';
 
-const CACHE_KEY = 'starlink-tle-v2';
-const CACHE_TTL = 2 * 60 * 60 * 1000; // Celestrak обновляет данные раз в 2 часа
+const CACHE_NAME = 'orbital-tle-v3';
+const CACHE_URL = '/__orbital/tle.json';
+const CACHE_TTL = 2 * 60 * 60 * 1000; // CelesTrak обновляет данные раз в 2 часа и просит не чаще
 
-const SOURCES = [
-  {
-    id: 'celestrak-sup',
+
+try {
+  localStorage.removeItem('starlink-tle-v2'); // старый кэш прошлой версии
+} catch (e) {
+  /* ignore */
+}
+
+const SRC = {
+  active: {
+    label: 'CelesTrak GP',
+    link: 'https://celestrak.org/NORAD/elements/',
+    url: 'https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=tle',
+  },
+  sup: {
     label: 'CelesTrak SupGP',
     link: 'https://celestrak.org/NORAD/elements/supplemental/',
     url: 'https://celestrak.org/NORAD/elements/supplemental/sup-gp.php?FILE=starlink&FORMAT=tle',
   },
-  {
-    id: 'celestrak-gp',
-    label: 'CelesTrak GP',
-    link: 'https://celestrak.org/NORAD/elements/',
-    url: 'https://celestrak.org/NORAD/elements/gp.php?GROUP=starlink&FORMAT=tle',
-  },
-  {
-    id: 'snapshot',
+  snapshot: {
     label: 'snapshot',
-    link: 'https://celestrak.org/NORAD/elements/supplemental/',
-    url: `${process.env.PUBLIC_URL}/data/starlink-snapshot.tle`,
+    link: 'https://celestrak.org/NORAD/elements/',
+    url: `${process.env.PUBLIC_URL}/data/satellites-snapshot.tle`,
   },
-];
+};
 
 function looksLikeTle(text) {
   if (!text) return false;
@@ -32,31 +38,34 @@ function looksLikeTle(text) {
   return ok >= 5;
 }
 
-function readCache() {
+// Кэш в Cache Storage: каталог весит несколько МБ — в localStorage не помещается.
+async function readCache() {
   try {
-    const raw = localStorage.getItem(CACHE_KEY);
-    if (!raw) return null;
-    const c = JSON.parse(raw);
-    if (Date.now() - c.at < CACHE_TTL && looksLikeTle(c.text)) return c;
+    const cache = await caches.open(CACHE_NAME);
+    const r = await cache.match(CACHE_URL);
+    if (!r) return null;
+    const c = await r.json();
+    if (Date.now() - c.at < CACHE_TTL && c.texts?.every(looksLikeTle)) return c;
   } catch (e) {
-    /* хранилище недоступно — просто качаем заново */
+    /* нет Cache Storage — просто качаем */
   }
   return null;
 }
 
-function writeCache(text, source) {
+async function writeCache(d) {
   try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), text, source }));
+    const cache = await caches.open(CACHE_NAME);
+    await cache.put(CACHE_URL, new Response(JSON.stringify(d), { headers: { 'content-type': 'application/json' } }));
   } catch (e) {
-    /* не влезло — не страшно */
+    /* не страшно */
   }
 }
 
-async function fetchSource(s, ms) {
+async function fetchText(url, ms) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms);
   try {
-    const r = await fetch(s.url, { signal: ctrl.signal });
+    const r = await fetch(url, { signal: ctrl.signal });
     if (!r.ok) return null;
     const text = await r.text();
     return looksLikeTle(text) ? text : null;
@@ -67,23 +76,13 @@ async function fetchSource(s, ms) {
   }
 }
 
-/** Живые источники по очереди (CelesTrak иногда «висит» — ждём не больше 8 секунд на каждый). */
+/** Живые данные: полный каталог активных спутников + уточнённые орбиты Starlink от оператора — параллельно. */
 async function loadLive() {
-  for (const s of SOURCES) {
-    if (s.id === 'snapshot') continue;
-    const text = await fetchSource(s, 8000);
-    if (text) {
-      writeCache(text, s.label);
-      return { text, source: s.label, link: s.link, at: Date.now(), cached: false };
-    }
-  }
-  return null;
-}
-
-async function loadSnapshot() {
-  const s = SOURCES.find((x) => x.id === 'snapshot');
-  const text = await fetchSource(s, 30000);
-  return text ? { text, source: s.label, link: s.link, at: null, cached: false } : null;
+  const [active, sup] = await Promise.all([fetchText(SRC.active.url, 20000), fetchText(SRC.sup.url, 12000)]);
+  if (!active && !sup) return null;
+  const texts = [sup, active].filter(Boolean);
+  const source = [active && SRC.active.label, sup && SRC.sup.label].filter(Boolean).join(' + ');
+  return { texts, source, link: (active ? SRC.active : SRC.sup).link, at: Date.now(), full: !!active };
 }
 
 /**
@@ -108,6 +107,13 @@ export function useConstellation() {
   const [orbit, setOrbit] = useState(null);
   const [observer, setObserverState] = useState(null);
   const [sky, setSky] = useState(null);
+  const [mask, setMaskState] = useState(() => GROUPS.map(() => true));
+  const maskRef = useRef(mask);
+  const setMask = useCallback((m) => {
+    maskRef.current = m;
+    lastSkyRef.current = 0;
+    setMaskState(m);
+  }, []);
 
   const simNow = useCallback(() => {
     const c = clockRef.current;
@@ -141,6 +147,7 @@ export function useConstellation() {
       selected: selectedRef.current,
       observer: observerRef.current,
       wantSky,
+      mask: maskRef.current,
     });
   }, [simNow]);
 
@@ -181,7 +188,7 @@ export function useConstellation() {
           if (ni < 0) setSelectedInfo(null);
         }
         frameRef.current = null;
-        setMeta((prev) => ({ ...prev, names: m.names, stats: m.stats }));
+        setMeta((prev) => ({ ...prev, names: m.names, norads: m.norads, groups: m.groups, stats: m.stats }));
         setStatus('ready');
         if (!loopStarted) {
           loopStarted = true;
@@ -205,31 +212,39 @@ export function useConstellation() {
       }
     };
 
-    // Стратегия: кэш (≤2 ч) → сразу. Иначе мгновенно показываем встроенный снимок,
-    // а свежие данные CelesTrak грузим параллельно и подменяем, как только придут.
-    let haveLive = false;
+    // Стратегия: свежий кэш (≤2 ч) → сразу. Иначе мгновенно показываем встроенный снимок,
+    // а живые данные CelesTrak грузим параллельно и подменяем, как только придут.
     const apply = (d) => {
       if (cancelled || !d) return;
-      setMeta((m) => ({ ...m, source: d.source, link: d.link, at: d.at, cached: d.cached }));
-      worker.postMessage({ type: 'init', text: d.text, source: d.source });
+      setMeta((m) => ({ ...m, source: d.source, link: d.link, at: d.at, cached: !!d.cached }));
+      worker.postMessage({ type: 'init', texts: d.texts });
     };
-    const cached = readCache();
-    if (cached) {
-      const s = SOURCES.find((x) => x.label === cached.source) || SOURCES[0];
-      apply({ text: cached.text, source: s.label, link: s.link, at: cached.at, cached: true });
-    } else {
-      const live = loadLive().then((d) => {
-        if (d) {
-          haveLive = true;
-          apply(d);
+    (async () => {
+      const cached = await readCache();
+      if (cached) {
+        apply({ ...cached, cached: true });
+        return;
+      }
+      let haveLive = false;
+      let snapText = null;
+      const snap = fetchText(SRC.snapshot.url, 30000).then((text) => {
+        snapText = text;
+        if (text && !haveLive) apply({ texts: [text], source: 'snapshot', link: SRC.snapshot.link, at: null });
+        return text;
+      });
+      const live = await loadLive();
+      if (live) {
+        haveLive = true;
+        // без полного каталога дополняем живые данные снимком, чтобы не потерять остальные спутники
+        if (!live.full) {
+          const t = snapText || (await snap);
+          if (t) live.texts.push(t);
+        } else {
+          writeCache({ texts: live.texts, source: live.source, link: live.link, at: live.at });
         }
-        return d;
-      });
-      loadSnapshot().then((d) => {
-        if (!haveLive) apply(d);
-        if (!d) live.then((l) => !l && !cancelled && setStatus('error'));
-      });
-    }
+        apply(live);
+      } else if (!(await snap) && !cancelled) setStatus('error');
+    })();
 
     return () => {
       cancelled = true;
@@ -263,7 +278,9 @@ export function useConstellation() {
       observer,
       setObserver,
       sky,
+      mask,
+      setMask,
     }),
-    [status, meta, simNow, speed, setSpeed, resetToNow, selected, setSelected, selectedInfo, orbit, observer, setObserver, sky]
+    [status, meta, simNow, speed, setSpeed, resetToNow, selected, setSelected, selectedInfo, orbit, observer, setObserver, sky, mask, setMask]
   );
 }

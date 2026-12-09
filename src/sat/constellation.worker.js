@@ -1,5 +1,5 @@
 /* eslint-disable no-restricted-globals */
-// Весь тяжёлый расчёт (SGP4 для ~10 000 спутников) живёт здесь, чтобы не тормозить анимацию.
+// Весь тяжёлый расчёт (SGP4 для ~15 000 спутников) живёт здесь, чтобы не тормозить анимацию.
 import * as satellite from 'satellite.js';
 import { sunEci, EARTH_RADIUS_KM } from './astro';
 
@@ -7,11 +7,25 @@ const R = EARTH_RADIUS_KM;
 const DEG = 180 / Math.PI;
 const MU = 398600.4418; // км³/с²
 
-let sats = []; // { name, norad, satrec, incl, alt, period, year }
+let sats = []; // { name, norad, satrec, incl, alt, period, year, group }
 
-function parseTle(text) {
+// Группы: 0 Starlink · 1 OneWeb · 2 Kuiper · 3 китайские мегасозвездия · 4 навигация · 5 станции · 6 геостационар · 7 прочие
+const GROUPS = ['starlink', 'oneweb', 'kuiper', 'china', 'gnss', 'stations', 'geo', 'other'];
+const STATIONS = /^(ISS \(ZARYA\)|ISS$|CSS \(TIANHE\)|TIANHE|TIANGONG|ISS \(NAUKA\))/;
+const GNSS = /^(NAVSTAR|GPS |BEIDOU|GSAT0|GALILEO|GLONASS|IRNSS|QZS|NAVIC)/;
+function classify(name, alt, incl) {
+  if (name.startsWith('STARLINK')) return 0;
+  if (name.startsWith('ONEWEB')) return 1;
+  if (name.startsWith('KUIPER')) return 2;
+  if (/^(QIANFAN|HULIANWANG|GUOWANG|SATNET)/.test(name)) return 3;
+  if (STATIONS.test(name)) return 5;
+  if (GNSS.test(name) || (alt > 18500 && alt < 24500 && incl > 45)) return 4;
+  if (alt > 34000 && alt < 37600) return 6;
+  return 7;
+}
+
+function parseTle(text, out, seen) {
   const lines = text.split(/\r?\n/).map((l) => l.trimEnd()).filter(Boolean);
-  const out = [];
   for (let i = 0; i < lines.length - 2; ) {
     const name = lines[i];
     const l1 = lines[i + 1];
@@ -19,16 +33,21 @@ function parseTle(text) {
     if (l1.startsWith('1 ') && l2.startsWith('2 ')) {
       try {
         const satrec = satellite.twoline2satrec(l1, l2);
-        if (!satrec.error) {
+        const id = satrec.satnum.trim();
+        if (!satrec.error && !seen.has(id)) {
+          seen.add(id);
           const nRadS = satrec.no / 60; // рад/мин -> рад/с
           const a = Math.cbrt(MU / (nRadS * nRadS));
           const yy = parseInt(l1.substring(9, 11), 10);
+          const nm = name.trim().replace(/^0 /, '');
+          const alt = a - 6378.137;
           out.push({
-            name: name.trim(),
+            name: nm,
+            group: classify(nm, alt, satrec.inclo * DEG),
             norad: satrec.satnum.trim(),
             satrec,
             incl: satrec.inclo * DEG,
-            alt: a - 6378.137,
+            alt,
             period: (2 * Math.PI) / nRadS / 60,
             epoch: (satrec.jdsatepoch - 2440587.5) * 86400000,
             year: Number.isFinite(yy) ? (yy < 57 ? 2000 + yy : 1900 + yy) : null,
@@ -42,10 +61,12 @@ function parseTle(text) {
       i += 1;
     }
   }
-  return out;
 }
 
-function buildStats(list) {
+function buildStats(all) {
+  const groups = new Array(GROUPS.length).fill(0);
+  for (const s of all) groups[s.group]++;
+  const list = all.filter((s) => s.group === 0); // разбор оболочек и высот — по Starlink
   const byYear = {};
   const shells = {};
   let altSum = 0;
@@ -72,6 +93,8 @@ function buildStats(list) {
     if (b >= 0 && b < altBins.length) altBins[b]++;
   }
   return {
+    total: all.length,
+    groups,
     count: list.length,
     avgAlt: list.length ? altSum / list.length : 0,
     byYear,
@@ -91,7 +114,7 @@ function shadowed(p, s) {
   return Math.sqrt(px * px + py * py + pz * pz) < R;
 }
 
-function tick({ t, observer, selected, wantSky }) {
+function tick({ t, observer, selected, wantSky, mask }) {
   const date = new Date(t);
   const g = satellite.gstime(date);
   const n = sats.length;
@@ -131,6 +154,7 @@ function tick({ t, observer, selected, wantSky }) {
       index: selected,
       name: s.name,
       norad: s.norad,
+      group: s.group,
       lat: gd.latitude * DEG,
       lon: gd.longitude * DEG,
       alt: gd.height,
@@ -161,7 +185,7 @@ function tick({ t, observer, selected, wantSky }) {
     let nakedEye = 0;
     for (let i = 0; i < n; i++) {
       const p = eci[i];
-      if (!p) continue;
+      if (!p || (mask && !mask[sats[i].group])) continue;
       const look = satellite.ecfToLookAngles(obsGd, satellite.eciToEcf(p, g));
       if (look.elevation <= 0) continue;
       above++;
@@ -171,6 +195,7 @@ function tick({ t, observer, selected, wantSky }) {
       visible.push({
         i,
         name: sats[i].name,
+        group: sats[i].group,
         az: look.azimuth * DEG,
         el: look.elevation * DEG,
         range: look.rangeSat,
@@ -205,10 +230,16 @@ function orbit({ index, t }) {
 self.onmessage = (e) => {
   const msg = e.data;
   if (msg.type === 'init') {
-    sats = parseTle(msg.text);
+    // тексты идут по приоритету: при совпадении NORAD берётся первый (SupGP точнее GP)
+    const list = [];
+    const seen = new Set();
+    for (const text of msg.texts) parseTle(text, list, seen);
+    sats = list;
     self.postMessage({
       type: 'ready',
       names: sats.map((s) => s.name),
+      norads: sats.map((s) => s.norad),
+      groups: Uint8Array.from(sats, (s) => s.group),
       stats: buildStats(sats),
       source: msg.source,
     });

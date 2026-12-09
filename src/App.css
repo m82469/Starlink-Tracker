@@ -748,8 +748,8 @@ h3 {
   flex: none;
 }
 .dot--lit {
-  background: #eaf4ff;
-  box-shadow: 0 0 8px #bfe3ff;
+  background: var(--c, #eaf4ff);
+  box-shadow: 0 0 8px var(--c, #bfe3ff);
 }
 
 /* stats */
@@ -1633,4 +1633,142 @@ h3 {
   .citysearch__coord {
     display: none;
   }
+}
+
+/* ---------- группы спутников ---------- */
+.gdot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c);
+  box-shadow: 0 0 8px var(--c);
+  flex: none;
+  vertical-align: middle;
+}
+.groups {
+  margin-top: 14px;
+  padding: 12px;
+  background: rgba(6, 8, 12, 0.72);
+  border: 1px solid var(--faint);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.groups__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.groups__all {
+  background: none;
+  border: 0;
+  font-size: 12px;
+  cursor: pointer;
+}
+.grow {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 4px;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: opacity 0.2s, background 0.2s;
+}
+.grow:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+.grow__name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.grow .mono {
+  font-size: 12px;
+  color: var(--muted);
+}
+.grow--off {
+  opacity: 0.35;
+}
+.grow--off .gdot {
+  box-shadow: none;
+  background: transparent;
+  outline: 1px solid var(--c);
+}
+.groups__iss {
+  margin-top: 10px;
+}
+.search__list small {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+.search__list button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.satcard__pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pill--btn {
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--faint);
+  color: var(--fg);
+  font: inherit;
+}
+.pill--btn:hover {
+  border-color: var(--muted);
+}
+.satcard__note {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.groupsbar {
+  margin-bottom: 40px;
+}
+.gbar {
+  display: flex;
+  height: 14px;
+  gap: 2px;
+  margin: 18px 0;
+}
+.gbar span {
+  min-width: 3px;
+  background: var(--c);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--c) 40%, transparent);
+}
+.glegend {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 6px 28px;
+  margin-bottom: 14px;
+}
+.glegend > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+}
+.glegend > div > span:first-of-type {
+  flex: 1;
+}
+.glegend .mono {
+  font-size: 12px;
+}
+.glegend__pct {
+  width: 52px;
+  text-align: right;
+  color: var(--muted);
 }

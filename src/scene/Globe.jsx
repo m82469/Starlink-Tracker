@@ -4,6 +4,7 @@ import { OrbitControls, Stars, useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { gmst, sunEci, moonEci, eciToThree, latLonToLocal } from '../sat/astro';
 import Tiles from './Tiles';
+import { GROUP_COLORS } from '../sat/groups';
 import {
   earthVertex,
   earthFragment,
@@ -139,13 +140,15 @@ function ObserverMarker({ lat, lon }) {
   );
 }
 
-function Satellites({ frameRef, count, simNow, sunRef }) {
+
+function Satellites({ frameRef, count, simNow, sunRef, groups, mask }) {
   const { gl } = useThree();
   const versionRef = useRef(-1);
   const geom = useMemo(() => {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
     g.setAttribute('aVel', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
+    g.setAttribute('aGroup', new THREE.BufferAttribute(new Float32Array(count), 1));
     g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 10);
     return g;
   }, [count]);
@@ -161,6 +164,8 @@ function Satellites({ frameRef, count, simNow, sunRef }) {
           uPR: { value: gl.getPixelRatio() },
           uSun: { value: new THREE.Vector3(1, 0, 0) },
           uTime: { value: 0 },
+          uColors: { value: GROUP_COLORS.map((h) => new THREE.Color(h)) },
+          uMask: { value: new Array(8).fill(1) },
         },
         transparent: true,
         depthWrite: false,
@@ -168,6 +173,16 @@ function Satellites({ frameRef, count, simNow, sunRef }) {
       }),
     [gl]
   );
+
+  useEffect(() => {
+    if (!groups || groups.length !== count) return;
+    geom.attributes.aGroup.array.set(groups);
+    geom.attributes.aGroup.needsUpdate = true;
+  }, [geom, groups, count]);
+
+  useEffect(() => {
+    mat.uniforms.uMask.value = mask.map((m) => (m ? 1 : 0));
+  }, [mat, mask]);
 
   useFrame(() => {
     const f = frameRef.current;
@@ -305,8 +320,10 @@ function SunAndMoon({ simNow, sunRef }) {
 }
 
 // Клик по спутнику: проецируем все точки на экран и берём ближайшую видимую.
-function Picker({ frameRef, simNow, onPick }) {
+function Picker({ frameRef, simNow, onPick, groups, mask }) {
   const { gl, camera } = useThree();
+  const filt = useRef({ groups, mask });
+  filt.current = { groups, mask };
   useEffect(() => {
     const el = gl.domElement;
     let down = null;
@@ -324,7 +341,9 @@ function Picker({ frameRef, simNow, onPick }) {
       const n = f.pos.length / 3;
       let best = -1;
       let bestD = 14 * 14;
+      const { groups: gr, mask: mk } = filt.current;
       for (let i = 0; i < n; i++) {
+        if (gr && mk && !mk[gr[i]]) continue;
         satPosition(f, i, simNow, v);
         if (v.lengthSq() < 0.25) continue;
         // закрыт Землёй?
@@ -511,7 +530,16 @@ function Scene({ c, controlsRef, autoRotate, follow, layer, onTileStatus }) {
       <SunAndMoon simNow={c.simNow} sunRef={sunRef} />
       <hemisphereLight args={['#9cc4ff', '#0b1020', 0.25]} />
       <Earth simNow={c.simNow} sunRef={sunRef} observer={c.observer} layer={layer} onTileStatus={onTileStatus} />
-      {count > 0 && <Satellites frameRef={c.frameRef} count={count} simNow={c.simNow} sunRef={sunRef} />}
+      {count > 0 && (
+        <Satellites
+          frameRef={c.frameRef}
+          count={count}
+          simNow={c.simNow}
+          sunRef={sunRef}
+          groups={c.meta?.groups}
+          mask={c.mask}
+        />
+      )}
       {c.selected >= 0 && !follow && <SelectedMarker frameRef={c.frameRef} index={c.selected} simNow={c.simNow} />}
       {c.selected >= 0 && follow && (
         <Suspense fallback={null}>
@@ -519,7 +547,7 @@ function Scene({ c, controlsRef, autoRotate, follow, layer, onTileStatus }) {
         </Suspense>
       )}
       {c.orbit && !follow && <OrbitPath path={c.orbit} />}
-      <Picker frameRef={c.frameRef} simNow={c.simNow} onPick={c.setSelected} />
+      <Picker frameRef={c.frameRef} simNow={c.simNow} onPick={c.setSelected} groups={c.meta?.groups} mask={c.mask} />
       <OrbitControls
         ref={controlsRef}
         enablePan={false}
